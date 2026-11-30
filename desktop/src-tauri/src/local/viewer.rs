@@ -180,15 +180,60 @@ pub fn reveal_local_recording_file(path: PathBuf) -> Result<(), String> {
     {
         // Explorer reports its own exit code inconsistently, so only the
         // spawn is checked.
-        std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let mut explorer = std::process::Command::new("explorer.exe");
+        select_in_explorer(&mut explorer, &path);
+        explorer.spawn().map_err(|e| e.to_string())?;
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = path;
         Err("Local mode is available on macOS and Windows only".into())
+    }
+}
+
+/// Adds Explorer's `/select,"<path>"` switch, written to the command line as
+/// is. Explorer reads its own command line and only recognises the switch
+/// when the path alone is quoted. `Command::arg` quotes the whole argument
+/// once the path has a space (`"/select,C:\Users\Jane Doe\…"`), and Explorer
+/// then ignores the switch and opens Documents instead of selecting the file.
+/// A Windows path cannot contain `"`, so quoting it needs no escaping.
+#[cfg(target_os = "windows")]
+fn select_in_explorer(command: &mut std::process::Command, path: &Path) {
+    use std::os::windows::process::CommandExt;
+    command.raw_arg(format!("/select,\"{}\"", path.display()));
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    /// What a child process receives on its command line after `cmd /c echo`.
+    fn command_line_for(path: &Path) -> String {
+        let mut echo = std::process::Command::new("cmd.exe");
+        echo.args(["/d", "/c", "echo"]);
+        select_in_explorer(&mut echo, path);
+        let out = echo.output().expect("cmd.exe runs");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    #[test]
+    fn explorer_gets_the_path_quoted_after_select() {
+        let path = Path::new(
+            r"C:\Users\Jane Doe\AppData\Roaming\online.clipy.local\local-recordings\take\recording.arec",
+        );
+        assert_eq!(
+            command_line_for(path),
+            r#"/select,"C:\Users\Jane Doe\AppData\Roaming\online.clipy.local\local-recordings\take\recording.arec""#
+        );
+    }
+
+    #[test]
+    fn a_path_without_spaces_is_quoted_the_same_way() {
+        let path = Path::new(r"C:\Users\jane\recording.arec");
+        assert_eq!(
+            command_line_for(path),
+            r#"/select,"C:\Users\jane\recording.arec""#
+        );
     }
 }
